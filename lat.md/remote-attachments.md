@@ -23,3 +23,9 @@ identity-proxy (`razum-hermes`, `proxy/agent_handler.py`) serves `POST /agent/v1
 SSH mode has no upload endpoint and keeps the old "requires local mode" message; upload problems get their own messages.
 
 `unsupported` (SSH, or no remote URL) maps to `remote-mode-binary`; HTTP 413 or the client-side cap maps to `upload-too-large`; any other failure maps to `upload-failed` with the server's message. [[src/renderer/src/screens/Chat/ChatInput.tsx#ChatInput]] renders them via the `attachRemoteModeBinary`, `attachUploadTooLarge` and `attachUploadFailed` strings.
+
+## Saving agent files to the user's folders
+
+The opposite direction — a document the agent made on the server, saved into a folder on the user's computer — goes through the bundled tool-connector, not the chat.
+
+The connector (`resources/bin/*/tool-connector`, source `razum-hermes/tool-connector`) exposes local file tools to the agent. `local.fs_write` writes text only, so since connector 0.2.0 the agent saves binary files (docx, xlsx, pdf, images) with `local.fs_save_from_server`: the connector itself downloads the file from the user's own runtime via identity-proxy `GET /agent/api/files/download` with its agent-JWT — the same route as the chat's download button — and writes it byte for byte into an allowed folder (`<file>.part`, then rename; an existing file only with `overwrite=true`). The bytes never pass through the model.

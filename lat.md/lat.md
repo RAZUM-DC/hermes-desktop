@@ -18,7 +18,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[wallet-token-balances]] — profile-scoped Base mainnet wallets with encrypted recovery phrases, and on-chain ERC-20 token balance reads via ethers v6.
 - [[dashboard-clarify]] — interactive WebSocket clarification cards and safe answer delivery.
 - [[scheduled-jobs]] — terminal-state normalization for local, Remote API, and named SSH scheduled jobs.
-- [[remote-attachments]] — binary chat attachments in Remote Gateway mode are uploaded to the agent's server (`/v1/files`) and sent as a server-side path instead of being refused.
+- [[remote-attachments]] — binary chat attachments in Remote Gateway mode are uploaded to the agent's server (`/v1/files`) and sent as a server-side path instead of being refused; the agent saves its own binary files into the user's folders with the connector tool `local.fs_save_from_server`.
 - [[update-signature]] — Windows auto-update accepts installers signed by the pinned `CN=Razum` certificate even though Windows does not trust its root; background download errors reach the UI.
 - [[mac-companion]] — macOS bundle carries darwin builds of companion and connectors (sign-in, local tools), Keychain for the device secret, template menu-bar icon; limits of ad-hoc builds.
 - [[browser-extension]] — at launch checks Chrome and Yandex Browser for the corporate extension and offers to install it (banner, snooze, settings toggle).
