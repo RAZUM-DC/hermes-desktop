@@ -12,9 +12,21 @@ The MSI is per-machine (`C:\Program Files\hermes-agent\`) and the app disables i
 
 Three scripts split the work between one server, every computer and every user.
 
-- `RazumAssistant-Sync.ps1` — on a server with GitHub access: takes the latest release MSI, checks its SHA-256 against the GitHub asset digest and the signer thumbprint, copies it to `<share>\<version>\` and only then rewrites `<share>\current.json`. `hold.txt` keeps `current.json` unchanged; it keeps the last five version folders it created (marked with `.razum-sync`).
-- `RazumAssistant-Install.ps1` — on each computer as SYSTEM: reads `current.json`, compares with the installed version found by the MSI `UpgradeCode` through the Windows Installer COM API, copies the MSI to a local cache, re-checks SHA-256 and thumbprint, defers an upgrade while the Program Files copy is running, then runs `msiexec /qn /norestart`. `pause.txt` in the share stops it; `-DryRun` checks everything without installing.
-- `RazumAssistant-RemoveUserCopy.ps1` — at user logon: once the MSI is present, silently uninstalls the old per-user NSIS copy (`…\Programs\hermes-desktop`) with its own uninstaller, keeping user data, so users do not end up with two apps.
+- `RazumAssistant-Sync.ps1` — on a server with GitHub access: takes `hermes-desktop-<version>.msi` from the latest release, checks its SHA-256 against the GitHub asset digest and the signature, copies it with a `manifest.json` (stamped `pilot_since`) to `<share>\\<version>\\`, points `current-pilot.json` at the latest release and `current.json` at the newest version that has been with the pilot for `-PromoteAfterDays`. `hold.txt` freezes both; versions never move back without `-AllowDowngrade`; it keeps the last five version folders it created (marked with `.razum-sync`).
+- `RazumAssistant-Install.ps1` — on each computer as SYSTEM (`-Ring Pilot` reads `current-pilot.json`): compares the manifest with the installed version found by the MSI `UpgradeCode`, prefetches the MSI into a work folder created with a SYSTEM/Administrators-only ACL, keeps it open read-only for others until msiexec ends, re-checks SHA-256, signature, `UpgradeCode` and `ProductVersion`, and right before installing re-checks `pause.txt` and defers while any process from the install folder runs (or closes them with `-StopRunningApp`). `allow-downgrade.txt` permits a rollback, `-DryRun` checks everything without installing.
+- `RazumAssistant-RemoveUserCopy.ps1` — as the user: once the MSI of the same or newer version is present, points the `com.hermes.desktop` Run entry at the MSI executable, then silently uninstalls the per-user NSIS copy (`…\\Programs\\hermes-desktop`) when it is not running, keeping user data, re-registers `razum-assistant://` for the MSI executable (the NSIS uninstaller deletes that key) and starts the MSI copy hidden at normal priority if autostart was on.
+
+## Signature check
+
+Both server and computer accept a package only under the rules of [[update-signature]]: a pinned thumbprint and, when Windows reports `UnknownError`, a chain whose only problem is `UntrustedRoot`.
+
+`NotTrusted` (the certificate explicitly distrusted) and `HashMismatch` are rejected, so distrusting the certificate on a computer also stops these scripts.
+
+## Windows Installer COM from PowerShell
+
+WindowsInstaller objects have no type library for PowerShell, so direct property syntax such as `$list.Count` silently returns `$null`.
+
+The scripts call everything through `InvokeMember` and return collections with a leading comma to stop pipeline unrolling.
 
 ## Constants shared with the app
 
