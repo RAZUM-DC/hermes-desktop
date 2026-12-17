@@ -69,7 +69,7 @@ function profileKey(profile?: string): string {
 }
 
 function dashboardWsUrl(baseUrl: string, token: string): string {
-  const url = new URL("/api/ws", baseUrl);
+  const url = new URL("api/ws", `${baseUrl.replace(/\/+$/, "")}/`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", token);
   return url.toString();
@@ -82,10 +82,10 @@ function normalizeRemoteDashboardBaseUrl(value: string): string | null {
     const url = new URL(raw);
     url.hash = "";
     url.search = "";
-    url.pathname = url.pathname.replace(/\/+$/, "");
-    if (url.pathname === "/v1" || url.pathname === "/api") {
-      url.pathname = "";
-    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    url.pathname = url.pathname
+      .replace(/\/+$/, "")
+      .replace(/\/(?:v1|api)$/, "");
     return url.toString().replace(/\/+$/, "");
   } catch {
     return null;

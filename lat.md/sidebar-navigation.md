@@ -4,6 +4,12 @@ The sidebar starts with New Chat, keeps app destinations pinned, then gives conv
 
 [[src/renderer/src/screens/Layout/Layout.tsx#Layout]] renders a New Chat action before Discover, Office, Kanban, and Schedules from `PINNED_NAV_ITEMS`, then renders [[src/renderer/src/screens/Layout/SidebarRecentSessions.tsx]] inside a flexible `.sidebar-chat-section`. New Chat is active when the visible Chat view has no session id yet. The standalone `sessions` view is still absent from the `View` union; the full list opens from the Cmd/Ctrl+K menu action.
 
+## Group chats
+
+The Group Chats view lists gateway rooms, creates rooms from gateway-advertised profiles, and reads conversation history by server cursor.
+
+[[src/renderer/src/screens/GroupRooms/roomsClient.ts#RoomsClient]] uses the selected profile's dashboard connection and checks room capabilities before exposing room actions. The corporate dashboard URL retains its `/agent` prefix. Creating a room seats two to six distinct local profiles, and messages carry stable event IDs for retries. Each open room polls its own log until the user leaves the view or switches profiles. A room already configured with peer agents can also be opened from the list.
+
 ## Collapse toggle brand mark
 
 The sidebar header's collapse control doubles as the brand mark: collapsed it shows a circular dot that swaps to the expand icon on hover; expanded it shows the full wordmark beside the collapse icon.
