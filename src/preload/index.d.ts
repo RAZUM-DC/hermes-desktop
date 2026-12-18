@@ -402,7 +402,13 @@ interface HermesAPI {
   isVoiceSidecarAvailable: () => Promise<boolean>;
   startVoiceRecording: (language?: string) => Promise<void>;
   partialVoiceTranscript: () => Promise<string>;
-  stopVoiceRecording: () => Promise<string>;
+  stopVoiceRecording: (profile?: string) => Promise<string>;
+  finishBrowserVoice: (
+    audio: Uint8Array,
+    mimeType: string,
+    wav: Uint8Array | null,
+    profile?: string,
+  ) => Promise<string>;
   cancelVoiceRecording: () => Promise<void>;
   takeScreenshot: () => Promise<ScreenshotResponse>;
   takeScreenshotRegion: () => Promise<ScreenshotResponse>;
@@ -928,9 +934,7 @@ interface HermesAPI {
   ) => Promise<boolean>;
   onModelLibraryChanged: (callback: () => void) => () => void;
 
-  onDeepLinkOpenSession: (
-    callback: (sessionId: string) => void,
-  ) => () => void;
+  onDeepLinkOpenSession: (callback: (sessionId: string) => void) => () => void;
 
   // Claw3D
   claw3dStatus: () => Promise<{

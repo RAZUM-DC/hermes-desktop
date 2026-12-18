@@ -16,6 +16,7 @@
 // вызывающей стороне не приходилось разбирать stderr.
 
 use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use std::io::{self, BufRead, Read, Write};
 
@@ -85,6 +86,42 @@ fn read_wav(r: impl Read) -> Result<(Vec<f32>, u32)> {
     Ok((samples, spec.sample_rate))
 }
 
+fn finish_recording(model: &mut Model, samples: &[f32], force_failure: bool) -> Result<()> {
+    if samples.is_empty() {
+        emit(&serde_json::json!({ "text": "" }));
+        return Ok(());
+    }
+    let result = if force_failure {
+        Err(anyhow::anyhow!("Тестовый сбой локального GigaAM"))
+    } else {
+        model.get().and_then(|rec| rec.transcribe(samples))
+    };
+    match result {
+        Ok(text) => emit(&serde_json::json!({ "text": text })),
+        Err(error) => {
+            let mut wav = io::Cursor::new(Vec::new());
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: SAMPLE_RATE as u32,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            {
+                let mut writer = hound::WavWriter::new(&mut wav, spec)?;
+                for sample in samples {
+                    writer.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+                }
+                writer.finalize()?;
+            }
+            emit(&serde_json::json!({
+                "local_failure": error.to_string(),
+                "wav_base64": STANDARD.encode(wav.into_inner()),
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// Модель на время диктовки: поднимается в фоне и освобождается после.
 ///
 /// Загрузка 215 МБ занимает секунду-другую, и платить её после того, как
@@ -142,7 +179,7 @@ impl Model {
 ///   stop    -> закончить и распознать всё, {"text": "..."}
 /// Закрытие stdin равносильно `stop`: упавший родитель не должен оставить
 /// микрофон открытым.
-fn record(_args: &Args) -> Result<String> {
+fn record(_args: &Args) -> Result<()> {
     let capture = wasapi::Capture::start().context("opening the microphone")?;
     emit(&serde_json::json!({ "status": "recording" }));
     eprintln!(
@@ -155,10 +192,10 @@ fn record(_args: &Args) -> Result<String> {
     model.begin();
 
     let stdin = io::stdin();
-    loop {
+    let force_failure = loop {
         let mut line = String::new();
         if stdin.lock().read_line(&mut line)? == 0 {
-            break; // parent went away
+            return Ok(()); // parent went away
         }
         match line.trim() {
             "partial" => {
@@ -168,17 +205,16 @@ fn record(_args: &Args) -> Result<String> {
                 };
                 emit(&serde_json::json!({ "partial": text }));
             }
-            "stop" => break,
+            "stop" => break false,
+            "stop-test-failure" => break true,
             "" => {}
             other => eprintln!("[voice-sidecar] ignoring unknown command: {other}"),
         }
-    }
+    };
 
     capture.stop();
     let samples = capture.samples_16k();
-    let text = model.get()?.transcribe(&samples)?;
-    model.release();
-    Ok(text)
+    finish_recording(&mut model, &samples, force_failure)
 }
 
 /// `--serve`: один процесс, много диктовок.
@@ -232,7 +268,7 @@ fn serve(_args: &Args) -> Result<()> {
                 };
                 emit(&serde_json::json!({ "partial": text }));
             }
-            "stop" => {
+            "stop" | "stop-test-failure" => {
                 stop_watching();
                 let Some(c) = capture.take() else {
                     model.release();
@@ -241,11 +277,8 @@ fn serve(_args: &Args) -> Result<()> {
                 };
                 c.stop();
                 let samples = c.samples_16k();
-                match model.get().and_then(|rec| rec.transcribe(&samples)) {
-                    Ok(text) => emit(&serde_json::json!({ "text": text })),
-                    Err(e) => emit(&serde_json::json!({
-                        "error": format!("transcribing: {e:#}")
-                    })),
+                if let Err(e) = finish_recording(&mut model, &samples, line.trim() == "stop-test-failure") {
+                    emit(&serde_json::json!({ "error": format!("encoding local recording: {e:#}") }));
                 }
                 model.release();
             }
@@ -382,7 +415,8 @@ fn run(args: &Args) -> Result<Option<String>> {
     }
 
     if args.record {
-        return record(args).map(Some);
+        record(args)?;
+        return Ok(None);
     }
 
     // Запасной путь: уже раскодированный WAV 16 кГц моно приходит на stdin.

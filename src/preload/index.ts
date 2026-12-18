@@ -431,8 +431,16 @@ const hermesAPI = {
   partialVoiceTranscript: (): Promise<string> =>
     ipcRenderer.invoke("voice-record-partial"),
 
-  stopVoiceRecording: (): Promise<string> =>
-    ipcRenderer.invoke("voice-record-stop"),
+  stopVoiceRecording: (profile?: string): Promise<string> =>
+    ipcRenderer.invoke("voice-record-stop", profile),
+
+  finishBrowserVoice: (
+    audio: Uint8Array,
+    mimeType: string,
+    wav: Uint8Array | null,
+    profile?: string,
+  ): Promise<string> =>
+    ipcRenderer.invoke("voice-browser-final", audio, mimeType, wav, profile),
 
   cancelVoiceRecording: (): Promise<void> =>
     ipcRenderer.invoke("voice-record-cancel"),

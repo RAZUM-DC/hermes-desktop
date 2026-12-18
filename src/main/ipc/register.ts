@@ -760,6 +760,69 @@ export function registerIpcHandlers(context: IpcContext): void {
     openExternalUrl,
   } = context;
   const mainWindow = getMainWindow();
+  // The flag is compiled into the pilot bundle only. Each new recording
+  // simulates the initial failure, while Retry still runs the real model.
+  const simulateVoiceFailure =
+    (import.meta.env as ImportMetaEnv & { MAIN_VITE_DICTATION_PILOT?: string })
+      .MAIN_VITE_DICTATION_PILOT === "1" &&
+    process.argv.includes("--test-local-dictation-failure");
+  let resolvingVoiceFailure = false;
+  async function recoverDictation(
+    sender: Electron.WebContents,
+    audio: Uint8Array,
+    mimeType: string,
+    retry: () => Promise<string>,
+    profile?: string,
+  ): Promise<string> {
+    if (!audio.byteLength || resolvingVoiceFailure || sender.isDestroyed())
+      return "";
+    resolvingVoiceFailure = true;
+    const ru = getAppLocale() === "ru";
+    try {
+      for (;;) {
+        const options: Electron.MessageBoxOptions = {
+          type: "warning",
+          message: ru
+            ? "Локальное распознавание не удалось"
+            : "Local transcription failed",
+          detail: ru
+            ? "Повторите распознавание на ПК или разрешите отправить эту запись на сервер РАЗУМ для расшифровки."
+            : "Retry on this PC or allow this recording to be sent to the RAZUM server for transcription.",
+          buttons: ru
+            ? [
+                "Повторить локально",
+                "Отправить эту запись на сервер РАЗУМ",
+                "Отмена",
+              ]
+            : [
+                "Retry locally",
+                "Send this recording to the RAZUM server",
+                "Cancel",
+              ],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+        };
+        const owner = getMainWindow();
+        const { response } = await (owner && !owner.isDestroyed()
+          ? dialog.showMessageBox(owner, options)
+          : dialog.showMessageBox(options));
+        if (sender.isDestroyed() || response === 2) return "";
+        if (response === 1) {
+          console.info("[dictation] server transcription explicitly approved");
+          return await transcribeAudio(audio, mimeType, profile);
+        }
+        if (response !== 0) return "";
+        try {
+          return await retry();
+        } catch {
+          if (sender.isDestroyed()) return "";
+        }
+      }
+    } finally {
+      resolvingVoiceFailure = false;
+    }
+  }
   // Installation
   ipcMain.handle("check-install", () => {
     return checkInstallStatus();
@@ -1394,8 +1457,11 @@ export function registerIpcHandlers(context: IpcContext): void {
   // в комментарии к режиму --record в voice-sidecar.ts.
   ipcMain.handle(
     "voice-record-start",
-    async (_event, language?: string): Promise<void> =>
-      startLocalRecording(language),
+    async (_event, language?: string): Promise<void> => {
+      if (resolvingVoiceFailure)
+        throw new Error("Finish the pending dictation first.");
+      return startLocalRecording(language);
+    },
   );
 
   ipcMain.handle(
@@ -1405,7 +1471,43 @@ export function registerIpcHandlers(context: IpcContext): void {
 
   ipcMain.handle(
     "voice-record-stop",
-    async (): Promise<string> => stopLocalRecording(),
+    async (event, profile?: string): Promise<string> => {
+      const target = activeSessionProfile(profile);
+      const result = await stopLocalRecording(simulateVoiceFailure);
+      if ("text" in result) return result.text;
+      return recoverDictation(
+        event.sender,
+        result.wav,
+        "audio/wav",
+        () => transcribeAudioLocally(result.wav, "ru"),
+        target,
+      );
+    },
+  );
+  ipcMain.handle(
+    "voice-browser-final",
+    async (
+      event,
+      audio: Uint8Array,
+      mimeType: string,
+      wav: Uint8Array | null,
+      profile?: string,
+    ): Promise<string> => {
+      const target = activeSessionProfile(profile);
+      const retry = (): Promise<string> => {
+        if (!wav)
+          return Promise.reject(new Error("Cannot decode recording locally."));
+        return transcribeAudioLocally(wav, "ru");
+      };
+      if (!simulateVoiceFailure && wav) {
+        try {
+          return await retry();
+        } catch {
+          // Only the dialog can authorize using the server.
+        }
+      }
+      return recoverDictation(event.sender, audio, mimeType, retry, target);
+    },
   );
 
   ipcMain.handle("voice-record-cancel", async (): Promise<void> => {

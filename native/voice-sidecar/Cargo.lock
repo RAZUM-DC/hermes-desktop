@@ -235,6 +235,7 @@ name = "hermes-voice-sidecar"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "hound",
  "ndarray 0.16.1",

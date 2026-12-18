@@ -100,8 +100,8 @@ export function warmVoiceSidecar(): void {
  * с WebM/Opus напрямую).
  *
  * Отклоняет промис, если бинарь не забандлен для этой платформы или процесс
- * завершился с ошибкой — вызывающий код должен откатиться на облачную
- * transcribeAudio().
+ * завершился с ошибкой. Резервная серверная расшифровка требует согласия
+ * пользователя на отправку конкретной записи.
  */
 export function transcribeAudioLocally(
   wav: Uint8Array,
@@ -194,6 +194,8 @@ interface SidecarMessage {
   hold?: string;
   partial?: string;
   text?: string;
+  local_failure?: string;
+  wav_base64?: string;
   error?: string;
 }
 
@@ -263,8 +265,8 @@ function waitFor(
  * Общий код для разового (`--record`) и резидентного (`--serve`) процессов.
  */
 function attachSidecarStreams(s: RecordingSession, onClose?: () => void): void {
-  s.proc.stdout?.on("data", (chunk: Buffer) => {
-    s.stdout += chunk.toString("utf-8");
+  s.proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+    s.stdout += chunk;
     // Сайдкар пишет по одному JSON-объекту на строку; хвост без \n
     // оставляем в буфере до следующего чанка.
     const lines = s.stdout.split(/\r?\n/);
@@ -502,21 +504,33 @@ export function partialLocalTranscript(): Promise<string> {
 }
 
 /** Останавливает запись и отдаёт финальную расшифровку. */
-export function stopLocalRecording(): Promise<string> {
+export type LocalRecordingResult =
+  | { text: string }
+  | { error: string; wav: Uint8Array };
+
+export function stopLocalRecording(
+  forceFailure = false,
+): Promise<LocalRecordingResult> {
+  const command = forceFailure ? "stop-test-failure" : "stop";
+  const finalMessage = (m: SidecarMessage): boolean =>
+    typeof m.text === "string" ||
+    (typeof m.local_failure === "string" && typeof m.wav_base64 === "string");
+  const decode = (m: SidecarMessage): LocalRecordingResult =>
+    m.local_failure && m.wav_base64
+      ? { error: m.local_failure, wav: Buffer.from(m.wav_base64, "base64") }
+      : { text: (m.text || "").trim() };
   if (daemonIsRecording() && daemon && !daemon.finished) {
     const d = daemon;
     daemonRecording = false;
-    send(d, "stop");
-    return waitFor(d, (m) => typeof m.text === "string").then((m) =>
-      (m.text || "").trim(),
-    );
+    send(d, command);
+    return waitFor(d, finalMessage).then(decode);
   }
   const s = session;
   if (!s || s.finished) return Promise.reject(new Error("Not recording."));
-  send(s, "stop");
-  return waitFor(s, (m) => typeof m.text === "string").then((m) => {
+  send(s, command);
+  return waitFor(s, finalMessage).then((m) => {
     if (session === s) session = null;
-    return (m.text || "").trim();
+    return decode(m);
   });
 }
 

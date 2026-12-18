@@ -74,9 +74,11 @@ Deep lookups skip unrelated sibling subtrees and comments, support consistent no
 
 ## Voice transcription IPC
 
-Speech-to-text IPC sends recorded desktop audio through the Hermes API server, not through the active chat model endpoint.
+Desktop dictation transcribes locally with GigaAM. A completed recording can be sent to the configured Hermes transcription endpoint after explicit consent for that recording.
 
-[[src/main/ipc/register.ts#registerIpcHandlers]] exposes `transcribe-audio` for the preload bridge, and [[src/main/hermes.ts#transcribeAudio]] posts a base64 data URL to `/api/audio/transcribe`. If the local gateway lacks that desktop route, it falls back to the Python `tools.transcription_tools.transcribe_audio` dispatcher, so local Whisper, Groq, OpenAI, ElevenLabs, and command/plugin STT providers remain independent from the selected chat model.
+[[src/main/ipc/register.ts#registerIpcHandlers]] handles final native and browser captures. On local failure it offers local retry, server transcription through [[src/main/hermes.ts#transcribeAudio]], or cancellation. The native sidecar returns WAV bytes over its local process channel only after a failed final transcription. Browser interim transcription stays local.
+
+The pilot build sets `MAIN_VITE_DICTATION_PILOT=1` at build time. Launching it with `--test-local-dictation-failure` forces the initial final transcription to fail after each recording. The local retry runs the actual model.
 
 ## SSH credential persistence
 

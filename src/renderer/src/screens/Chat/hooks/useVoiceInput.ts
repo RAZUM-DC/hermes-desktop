@@ -1,32 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../../components/useI18n";
 
-/**
- * Voice input for the chat box.
- *
- * Primary path: the browser SpeechRecognition API, which streams results live
- * as the user speaks. Fallback (when SpeechRecognition is missing or fails —
- * the norm in Electron's Chromium, which has no speech backend): record with
- * MediaRecorder and transcribe via the active profile's provider (Groq/OpenAI
- * Whisper) through the main process.
- *
- * Groq has no streaming ASR over HTTP, so to keep the recorder path *live* we
- * re-transcribe the growing recording every {@link LIVE_INTERVAL_MS} and push
- * the running transcript out as an interim result; on stop we do a final pass
- * over the whole clip. It's a little wasteful (each tick re-sends the audio so
- * far) but Whisper is fast/cheap and voice input is short.
- *
- * `onResult(text, isFinal)` fires with the cumulative transcript: repeatedly
- * (interim) while listening, and once (final) when done. The caller renders it
- * into the input live and commits on `isFinal`.
- */
 const LIVE_INTERVAL_MS = 2500;
 const RECORDER_TIMESLICE_MS = 1000;
 
 /**
  * Decode a recorded clip (webm/opus from MediaRecorder, or anything else the
  * browser's decoder understands) into 16 kHz mono PCM WAV bytes, ready to
- * feed to the local Whisper sidecar over stdin.
+ * feed to the local GigaAM sidecar over stdin.
  *
  * Uses the Web Audio API (native to Chromium/Electron, no extra dependency):
  * decodeAudioData does the container/codec decode, then an OfflineAudioContext
@@ -111,31 +92,6 @@ export interface UseVoiceInput {
   toggle: () => void;
 }
 
-// SpeechRecognition is non-standard; the DOM lib doesn't type it.
-interface SpeechResult {
-  isFinal: boolean;
-  0: { transcript: string };
-}
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start(): void;
-  stop(): void;
-  onresult: ((event: { results: ArrayLike<SpeechResult> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-}
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
 export function useVoiceInput(
   onResult: (text: string, isFinal: boolean) => void,
   profile?: string,
@@ -145,7 +101,7 @@ export function useVoiceInput(
   const [error, setError] = useState<string | null>(null);
   const { t } = useI18n();
 
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const startingRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -155,7 +111,7 @@ export function useVoiceInput(
   // the final, more-complete transcript).
   const inFlightRef = useRef(false);
   const finalizingRef = useRef(false);
-  // Tri-state cache for whether the local (offline, Rust/candle Whisper)
+  // Tri-state cache for whether the local (offline, Rust/GigaAM)
   // sidecar is usable: null = not yet determined, true = known available,
   // false = known unavailable (not bundled on this platform) — once false we
   // stop trying it for the rest of the component's lifetime instead of
@@ -171,11 +127,11 @@ export function useVoiceInput(
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
-  const SpeechCtor = getSpeechRecognitionCtor();
   const canRecord =
     typeof window.MediaRecorder !== "undefined" &&
     !!navigator.mediaDevices?.getUserMedia;
-  const supported = !!SpeechCtor || canRecord;
+  const supported =
+    canRecord || typeof window.hermesAPI?.startVoiceRecording === "function";
 
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((tr) => tr.stop());
@@ -193,44 +149,26 @@ export function useVoiceInput(
         const blob = new Blob(chunksRef.current, { type });
         if (blob.size === 0) return;
 
-        let text: string | null = null;
-
-        // Local, fully offline path first — a bundled Rust/candle Whisper
-        // sidecar that needs neither the network nor a running Hermes API
-        // server. Falls through to the existing cloud transcription below
-        // when the sidecar isn't bundled for this platform, or a given
-        // attempt fails for any other reason (e.g. first-run model
-        // download still in progress).
-        if (localSidecarRef.current !== false) {
-          try {
-            const wav = await decodeToWav16kMono(blob);
-            const language = (navigator.language || "ru").split("-")[0];
-            text = await window.hermesAPI.transcribeAudioLocal(wav, language);
-            localSidecarRef.current = true;
-          } catch (localErr) {
-            const message =
-              localErr instanceof Error ? localErr.message : String(localErr);
-            if (/isn't bundled for this platform/.test(message)) {
-              // Known-permanent: don't retry the sidecar again this session.
-              localSidecarRef.current = false;
-            }
-            text = null;
-          }
+        let wav: Uint8Array | null = null;
+        try {
+          wav = await decodeToWav16kMono(blob);
+        } catch (error) {
+          if (!isFinal) throw error;
         }
-
-        if (text === null) {
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          text = await window.hermesAPI.transcribeAudio(
-            bytes,
-            blob.type,
-            profile,
-          );
-        }
+        const text = isFinal
+          ? await window.hermesAPI.finishBrowserVoice(
+              new Uint8Array(await blob.arrayBuffer()),
+              blob.type,
+              wav,
+              profile,
+            )
+          : wav
+            ? await window.hermesAPI.transcribeAudioLocal(wav, "ru")
+            : "";
 
         // A late interim must not overwrite the final transcript.
         if (!isFinal && finalizingRef.current) return;
         if (text) onResultRef.current(text, isFinal);
-        else if (isFinal) setError("No speech detected.");
       } catch (e) {
         // Interim failures are transient — only surface the final one.
         if (isFinal) setError((e as Error).message || "Transcription failed.");
@@ -291,10 +229,10 @@ export function useVoiceInput(
           liveTimerRef.current = null;
         }
         stopStream();
-        recorderRef.current = null;
         setRecording(false);
         setTranscribing(true);
         await transcribeAccumulated(true);
+        recorderRef.current = null;
         chunksRef.current = [];
         setTranscribing(false);
       };
@@ -338,57 +276,6 @@ export function useVoiceInput(
     }
   }, [canRecord, stopStream, transcribeAccumulated, t]);
 
-  const startSpeechRecognition = useCallback(() => {
-    if (!SpeechCtor) {
-      void startMediaRecorder();
-      return;
-    }
-    let gotResult = false;
-    const rec = new SpeechCtor();
-    rec.lang = navigator.language || "en-US";
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = (event) => {
-      gotResult = true;
-      let text = "";
-      let isFinal = false;
-      for (let i = 0; i < event.results.length; i++) {
-        const r = event.results[i];
-        text += r[0].transcript;
-        isFinal = r.isFinal;
-      }
-      onResultRef.current(text.trim(), isFinal);
-    };
-    rec.onerror = (event) => {
-      recognitionRef.current = null;
-      setRecording(false);
-      // Electron's Chromium usually can't reach a speech backend → fall back to
-      // recording + server-side transcription transparently.
-      if (
-        !gotResult &&
-        (event.error === "network" ||
-          event.error === "service-not-allowed" ||
-          event.error === "not-allowed" ||
-          event.error === "audio-capture")
-      ) {
-        void startMediaRecorder();
-      }
-    };
-    rec.onend = () => {
-      recognitionRef.current = null;
-      setRecording(false);
-    };
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-      setRecording(true);
-      setError(null);
-    } catch {
-      recognitionRef.current = null;
-      void startMediaRecorder();
-    }
-  }, [SpeechCtor, startMediaRecorder]);
-
   /**
    * Preferred capture path: the microphone is opened by the bundled Rust
    * sidecar (cpal → WASAPI shared mode), not by Chromium.
@@ -399,7 +286,7 @@ export function useVoiceInput(
    * as "NotReadableError: Could not start audio source" even though the OS
    * and its own Voice Recorder can use the very same device. The sidecar asks
    * for the device the ordinary way, so that whole failure mode disappears —
-   * and since it also runs Whisper locally, nothing leaves the machine.
+   * and since it also runs GigaAM locally, nothing leaves the machine.
    *
    * Returns false when the sidecar isn't usable (not bundled, no device, or
    * it failed to start) so the caller can fall back to the browser paths.
@@ -427,7 +314,7 @@ export function useVoiceInput(
     inFlightRef.current = false;
     setRecording(true);
     setError(null);
-    // Live interim transcripts: the sidecar re-runs Whisper over everything
+    // Live interim transcripts: the sidecar re-runs GigaAM over everything
     // captured so far without interrupting the recording.
     liveTimerRef.current = setInterval(() => {
       if (finalizingRef.current || inFlightRef.current) return;
@@ -457,29 +344,20 @@ export function useVoiceInput(
     setRecording(false);
     setTranscribing(true);
     try {
-      const text = await window.hermesAPI.stopVoiceRecording();
+      const text = await window.hermesAPI.stopVoiceRecording(profile);
       if (text) onResultRef.current(text, true);
-      else setError("No speech detected.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Transcription failed.");
     } finally {
       setTranscribing(false);
     }
-  }, []);
+  }, [profile]);
 
   const toggle = useCallback(() => {
     if (recording) {
       if (sidecarRecordingRef.current) {
         void finishSidecarRecording();
         return;
-      }
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          /* ignore */
-        }
-        recognitionRef.current = null;
       }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         recorderRef.current.stop(); // onstop runs the final transcription
@@ -488,18 +366,19 @@ export function useVoiceInput(
       }
       return;
     }
-    if (transcribing) return;
+    if (transcribing || startingRef.current) return;
+    startingRef.current = true;
     setError(null);
     void (async () => {
-      if (await startSidecarRecording()) return;
-      if (SpeechCtor) startSpeechRecognition();
-      else void startMediaRecorder();
+      try {
+        if (!(await startSidecarRecording())) await startMediaRecorder();
+      } finally {
+        startingRef.current = false;
+      }
     })();
   }, [
     recording,
     transcribing,
-    SpeechCtor,
-    startSpeechRecognition,
     startMediaRecorder,
     startSidecarRecording,
     finishSidecarRecording,
@@ -508,11 +387,6 @@ export function useVoiceInput(
   // Tear down any live capture on unmount.
   useEffect(
     () => () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        /* ignore */
-      }
       if (liveTimerRef.current) clearInterval(liveTimerRef.current);
       if (sidecarRecordingRef.current) {
         sidecarRecordingRef.current = false;
@@ -520,6 +394,7 @@ export function useVoiceInput(
       }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         try {
+          recorderRef.current.onstop = null;
           recorderRef.current.stop();
         } catch {
           /* ignore */

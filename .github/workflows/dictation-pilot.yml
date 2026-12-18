@@ -1,0 +1,66 @@
+name: Windows Dictation Pilot
+
+on:
+  push:
+    branches: [test/dictation-pilot]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  voice-sidecar:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows Rust target and LLVM-MinGW
+        run: |
+          rustup target add x86_64-pc-windows-gnullvm
+          curl --fail --location --retry 3 https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Compile voice sidecar
+        working-directory: native/voice-sidecar
+        run: cargo build --locked --release --target x86_64-pc-windows-gnullvm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dictation-voice-sidecar
+          path: native/voice-sidecar/target/x86_64-pc-windows-gnullvm/release/voice-sidecar.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  portable:
+    needs: voice-sidecar
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: dictation-voice-sidecar
+          path: resources/bin/win
+      - name: Build Windows portable
+        shell: pwsh
+        env:
+          MAIN_VITE_DICTATION_PILOT: '1'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx electron-builder --config electron-builder.portable.yml --win portable --x64 --publish never
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Rename-Item -LiteralPath 'dist/hermes-desktop-0.7.20-portable.exe' -NewName 'RAZUM-Dictation-Pilot-0.7.20.exe'
+          $hash = (Get-FileHash 'dist/RAZUM-Dictation-Pilot-0.7.20.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  RAZUM-Dictation-Pilot-0.7.20.exe" | Set-Content 'dist/SHA256SUMS.txt' -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAZUM-Dictation-Pilot-0.7.20
+          path: |
+            dist/RAZUM-Dictation-Pilot-0.7.20.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
