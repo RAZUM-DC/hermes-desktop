@@ -168,7 +168,7 @@ export function useVoiceInput(
 
         // A late interim must not overwrite the final transcript.
         if (!isFinal && finalizingRef.current) return;
-        if (text) onResultRef.current(text, isFinal);
+        if (isFinal || text) onResultRef.current(text, isFinal);
       } catch (e) {
         // Interim failures are transient — only surface the final one.
         if (isFinal) setError((e as Error).message || "Transcription failed.");
@@ -224,6 +224,8 @@ export function useVoiceInput(
       };
       recorder.onstop = async () => {
         finalizingRef.current = true;
+        // Keep only the pre-recording draft while the final result is pending.
+        onResultRef.current("", false);
         if (liveTimerRef.current) {
           clearInterval(liveTimerRef.current);
           liveTimerRef.current = null;
@@ -343,9 +345,10 @@ export function useVoiceInput(
     }
     setRecording(false);
     setTranscribing(true);
+    onResultRef.current("", false);
     try {
       const text = await window.hermesAPI.stopVoiceRecording(profile);
-      if (text) onResultRef.current(text, true);
+      onResultRef.current(text, true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Transcription failed.");
     } finally {
