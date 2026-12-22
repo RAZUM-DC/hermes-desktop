@@ -111,6 +111,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
     const [attachments, setAttachments] = useState<Attachment[]>([]);
     const [attachmentError, setAttachmentError] = useState<string | null>(null);
+    const [dragIndex, setDragIndex] = useState<number | null>(null);
+    const [overIndex, setOverIndex] = useState<number | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const slashMenuRef = useRef<HTMLDivElement>(null);
     const slashMenuListRef = useRef<HTMLDivElement>(null);
@@ -564,6 +566,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       setAttachmentError(null);
     }
 
+    // Drag-and-drop reordering of composer attachment chips.
+    function reorderAttachments(from: number, to: number): void {
+      if (from === to) return;
+      setAttachments((prev) => {
+        if (from < 0 || to < 0 || from >= prev.length || to >= prev.length)
+          return prev;
+        const next = [...prev];
+        const [moved] = next.splice(from, 1);
+        next.splice(to, 0, moved);
+        return next;
+      });
+    }
+
     // Pre-send validation gate (#369): even with the queue model from
     // PR #379, we still block Send when readiness fails — a queued message
     // with a missing API key would just fail later. The !isLoading gate
@@ -711,12 +726,46 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         )}
         {(attachments.length > 0 || attachmentError) && (
           <div className="chat-attachment-strip">
-            {attachments.map((att) => (
-              <AttachmentChip
+            {attachments.map((att, index) => (
+              <div
                 key={att.id}
-                attachment={att}
-                onRemove={() => removeAttachment(att.id)}
-              />
+                className={`chat-attachment-chip-wrap${
+                  dragIndex === index ? " dragging" : ""
+                }${
+                  overIndex === index &&
+                  dragIndex !== null &&
+                  dragIndex !== index
+                    ? " drop-target"
+                    : ""
+                }`}
+                draggable
+                onDragStart={(e) => {
+                  setDragIndex(index);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", String(index));
+                }}
+                onDragOver={(e) => {
+                  if (dragIndex === null) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (overIndex !== index) setOverIndex(index);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragIndex !== null) reorderAttachments(dragIndex, index);
+                  setDragIndex(null);
+                  setOverIndex(null);
+                }}
+                onDragEnd={() => {
+                  setDragIndex(null);
+                  setOverIndex(null);
+                }}
+              >
+                <AttachmentChip
+                  attachment={att}
+                  onRemove={() => removeAttachment(att.id)}
+                />
+              </div>
             ))}
             {attachmentError && (
               <div className="chat-attachment-error" role="alert">
