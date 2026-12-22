@@ -479,6 +479,7 @@ interface HermesAPI {
   onContextMenuCopyChat: (
     callback: (format: "text" | "markdown") => void,
   ) => () => void;
+  onContextMenuCopyMessage: (callback: () => void) => () => void;
   onContextMenuSelectBubble: (
     callback: (point: { x: number; y: number }) => void,
   ) => () => void;

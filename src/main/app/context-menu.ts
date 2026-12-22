@@ -17,6 +17,10 @@ export function showChatContextMenu(
   } else {
     template.push(
       { role: "copy", enabled: editFlags.canCopy },
+      {
+        label: "Copy message",
+        click: () => mainWindow?.webContents.send("context-menu-copy-message"),
+      },
       { type: "separator" },
       {
         label: "Select All",
