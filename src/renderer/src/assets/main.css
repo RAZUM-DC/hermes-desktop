@@ -3988,6 +3988,17 @@ body {
   border-bottom-right-radius: 4px;
 }
 
+/* KaTeX display math is as wide as its content; scroll a wide matrix inside
+   the bubble instead of letting it stretch the transcript layout. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.katex-error {
+  background: var(--error-bg);
+}
+
 .chat-bubble-agent {
   background: var(--agent-bubble);
   color: var(--agent-bubble-text);

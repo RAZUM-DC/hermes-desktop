@@ -1,6 +1,9 @@
 import { useState, useEffect, memo } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { Copy } from "lucide-react";
 import { useI18n } from "./useI18n";
 import { MediaImage, DownloadChip } from "./MediaImage";
@@ -163,6 +166,12 @@ function CodeBlock({
   );
 }
 
+// A single `$` never opens a formula: only `$$` delimiters are maths, so price
+// prose and `$VARS` are never reinterpreted as TeX.
+const MATH_REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
+  [remarkMath, { singleDollarTextMath: false }],
+];
+
 // Shared Markdown renderer that opens links externally
 const AgentMarkdown = memo(function AgentMarkdown({
   children,
@@ -171,7 +180,8 @@ const AgentMarkdown = memo(function AgentMarkdown({
 }): React.JSX.Element {
   return (
     <Markdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, ...MATH_REMARK_PLUGINS]}
+      rehypePlugins={[[rehypeKatex, { errorColor: "var(--error)" }]]}
       components={{
         a: ({ href, children }) => (
           <a
