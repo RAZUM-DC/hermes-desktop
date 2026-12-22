@@ -1,7 +1,13 @@
 import { spawn, ChildProcess } from "child_process";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  renameSync,
+} from "fs";
 import { join } from "path";
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, shell, dialog } from "electron";
 import { HERMES_HOME } from "./installer";
 
 // Hermes Companion — локальный сопроцесс (config_owner): enroll, LLM/mem-шимы и
@@ -11,29 +17,7 @@ import { HERMES_HOME } from "./installer";
 
 const IS_WINDOWS = process.platform === "win32";
 let proc: ChildProcess | null = null;
-// Перезапуск companion, если он упал во время работы приложения (BUG-086).
-// Не перезапускаем после штатной остановки (stopCompanion) и после выхода с
-// кодом 0 — так companion завершается, когда уже работает другой экземпляр.
-let stopping = false;
-let restartTimer: NodeJS.Timeout | null = null;
-let recentCrashes: number[] = [];
-export const COMPANION_RESTART_DELAYS_MS = [
-  2_000, 5_000, 15_000, 30_000, 60_000,
-];
-const CRASH_WINDOW_MS = 10 * 60_000;
-
-/** Задержка перед перезапуском после аварийного выхода, или null — не
- *  перезапускать (штатный выход либо слишком много падений подряд). */
-export function companionRestartDelay(
-  code: number | null,
-  crashesInWindow: number,
-): number | null {
-  if (code === 0) return null;
-  if (crashesInWindow > COMPANION_RESTART_DELAYS_MS.length) return null;
-  return COMPANION_RESTART_DELAYS_MS[
-    Math.min(crashesInWindow, COMPANION_RESTART_DELAYS_MS.length) - 1
-  ];
-}
+let mainWindowGetter: (() => BrowserWindow | null) | undefined;
 
 // ── Яндекс OAuth (системный браузер) ─────────────────────────────────────────
 // Companion в режиме enroll пишет authURL в status.json (поле auth_url,
@@ -107,6 +91,96 @@ function stopStatusPoller(): void {
   lastAuthUrl = null;
 }
 
+// ── Согласие на передачу больших файлов (>100 МБ) ────────────────────────────
+// tool-connector для файла >100 МБ пишет <companionData>/consent/<id>.req.json
+// {id,name,size,sha256} и ждёт <id>.reply.json {approved}. Показываем нативный
+// диалог с именем и размером; ответ записываем. Прямого stdio-канала с
+// коннектором нет, поэтому обмен — через файлы (как со status.json). См.
+// consent.go в tool-connector.
+let consentTimer: NodeJS.Timeout | null = null;
+const consentHandling = new Set<string>();
+
+function consentDir(): string {
+  return join(companionDataDir(), "consent");
+}
+
+function humanSize(n: number): string {
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + " ГБ";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + " МБ";
+  if (n >= 1e3) return (n / 1e3).toFixed(0) + " КБ";
+  return `${n} Б`;
+}
+
+async function handleConsentRequest(dir: string, reqFile: string): Promise<void> {
+  const id = reqFile.replace(/\.req\.json$/, "");
+  if (consentHandling.has(id)) return;
+  consentHandling.add(id);
+
+  const reqPath = join(dir, reqFile);
+  const replyPath = join(dir, `${id}.reply.json`);
+  let approved = false;
+  try {
+    const info = JSON.parse(readFileSync(reqPath, "utf-8")) as {
+      name?: string;
+      size?: number;
+    };
+    const opts = {
+      type: "question" as const,
+      buttons: ["Разрешить передачу", "Отмена"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: "Передача файла на сервер",
+      message: "Агент хочет передать файл в ваш рантайм",
+      detail: `${info.name ?? "файл"} — ${humanSize(info.size ?? 0)}\n\nФайл больше 100 МБ. Разрешить эту передачу?`,
+    };
+    const win = mainWindowGetter ? mainWindowGetter() : null;
+    const res = win
+      ? await dialog.showMessageBox(win, opts)
+      : await dialog.showMessageBox(opts);
+    approved = res.response === 0;
+  } catch (e) {
+    console.error("[companion] consent dialog failed:", e);
+    approved = false;
+  }
+
+  try {
+    const tmp = `${replyPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ id, approved }));
+    renameSync(tmp, replyPath);
+  } catch (e) {
+    console.error("[companion] consent reply write failed:", e);
+  }
+  // Коннектор сам удалит req/reply. Метку снимаем с запасом, чтобы не
+  // показать диалог повторно, пока файлы ещё на месте.
+  setTimeout(() => consentHandling.delete(id), 10000);
+}
+
+function pollConsent(): void {
+  try {
+    const dir = consentDir();
+    if (!existsSync(dir)) return;
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith(".req.json")) void handleConsentRequest(dir, f);
+    }
+  } catch {
+    /* каталога может не быть до первой большой передачи — не шумим */
+  }
+}
+
+function startConsentPoller(): void {
+  if (consentTimer) return;
+  consentTimer = setInterval(pollConsent, 700);
+}
+
+function stopConsentPoller(): void {
+  if (consentTimer) {
+    clearInterval(consentTimer);
+    consentTimer = null;
+  }
+  consentHandling.clear();
+}
+
 function companionBinary(): string | null {
   const name = IS_WINDOWS ? "companion.exe" : "companion";
   const candidates = [
@@ -120,8 +194,8 @@ function companionBinary(): string | null {
 export function startCompanion(
   _getMainWindow?: () => BrowserWindow | null,
 ): void {
+  mainWindowGetter = _getMainWindow;
   if (proc) return;
-  stopping = false;
   if (process.env.HERMES_DISABLE_COMPANION === "1") return;
   const bin = companionBinary();
   if (!bin) {
@@ -145,33 +219,15 @@ export function startCompanion(
     proc.stderr?.on("data", (d) =>
       console.log("[companion]", String(d).trimEnd()),
     );
-    proc.on("exit", (code, signal) => {
-      console.log("[companion] exited", code, signal ?? "");
+    proc.on("exit", (code) => {
+      console.log("[companion] exited", code);
       proc = null;
-      if (stopping) return;
-      const now = Date.now();
-      recentCrashes = recentCrashes.filter((t) => now - t < CRASH_WINDOW_MS);
-      if (code !== 0) recentCrashes.push(now);
-      const delay = companionRestartDelay(code, recentCrashes.length);
-      if (delay === null) {
-        if (code !== 0) {
-          console.error(
-            "[companion] падает слишком часто — перезапуск остановлен",
-          );
-        }
-        return;
-      }
-      console.warn(
-        `[companion] аварийный выход — перезапуск через ${delay} мс`,
-      );
-      restartTimer = setTimeout(() => {
-        restartTimer = null;
-        if (!stopping) startCompanion(_getMainWindow);
-      }, delay);
     });
     console.log("[companion] started:", bin);
     // Поллер status.json: открывает OAuth в системном браузере при enrolling.
     startStatusPoller();
+    // Поллер согласий: диалог подтверждения на передачу файлов >100 МБ.
+    startConsentPoller();
   } catch (e) {
     console.error("[companion] spawn failed:", e);
     proc = null;
@@ -196,12 +252,8 @@ export function writeReenrollFlag(): { ok: boolean; error?: string } {
 }
 
 export function stopCompanion(): void {
-  stopping = true;
-  if (restartTimer) {
-    clearTimeout(restartTimer);
-    restartTimer = null;
-  }
   stopStatusPoller();
+  stopConsentPoller();
   if (!proc) return;
   try {
     proc.kill();
