@@ -63,6 +63,7 @@ import Staff from "../Staff/Staff";
 import Providers from "../Providers/Providers";
 import Schedules from "../Schedules/Schedules";
 import Kanban from "../Kanban/Kanban";
+import GroupRooms from "../GroupRooms/GroupRooms";
 import RemoteNotice from "../../components/RemoteNotice";
 import VerifyWarningBanner from "../../components/VerifyWarningBanner";
 import BrowserExtensionBanner from "../../components/BrowserExtensionBanner";
@@ -74,6 +75,7 @@ import {
   Brain,
   Workflow,
   Users as StaffIcon,
+  ChatBubble,
   Timer,
   Kanban as KanbanIcon,
   NotesIcon,
@@ -118,6 +120,7 @@ type View =
   | "tools"
   | "schedules"
   | "kanban"
+  | "groupRooms"
   | "gateway";
 
 const PINNED_NAV_ITEMS: { view: View; icon: LucideIcon; labelKey: string }[] = [
@@ -131,6 +134,7 @@ const PINNED_NAV_ITEMS: { view: View; icon: LucideIcon; labelKey: string }[] = [
   // теперь это самостоятельный раздел. Сам экран остался в коде: он рабочий
   // для local и приходит из апстрима, с которым мы продолжаем сливаться.
   { view: "staff", icon: StaffIcon, labelKey: "navigation.staff" },
+  { view: "groupRooms", icon: ChatBubble, labelKey: "navigation.groupRooms" },
   { view: "kanban", icon: KanbanIcon, labelKey: "navigation.kanban" },
   // "skills" lives under the Discover tab (installed + community), so it's no
   // longer a top-level nav item.
@@ -1764,6 +1768,12 @@ function Layout({
         {visitedViews.has("kanban") && (
           <div style={paneStyle("kanban")}>
             <Kanban profile={activeProfile} visible={view === "kanban"} />
+          </div>
+        )}
+
+        {view === "groupRooms" && (
+          <div style={paneStyle("groupRooms")}>
+            <GroupRooms key={activeProfile} profile={activeProfile} />
           </div>
         )}
 
