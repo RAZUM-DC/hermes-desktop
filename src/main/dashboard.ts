@@ -332,8 +332,12 @@ export async function groupsRpc(
   method: string,
   params?: Record<string, unknown>,
 ): Promise<unknown> {
+  // The REST group transport does not need the dashboard WebSocket, so a failed
+  // WS probe (status.running === false - e.g. the companion loopback shim blocks
+  // the upgrade) must NOT gate it. We only need the resolved endpoint + token,
+  // which startDashboard returns on the connection even when the probe failed.
   const status = await startDashboard(profile);
-  if (!status.running || !status.connection?.wsUrl) {
+  if (!status.connection?.wsUrl) {
     return { error: { code: 503, message: "dashboard_unavailable" } };
   }
   const ws = new URL(status.connection.wsUrl);

@@ -31,9 +31,9 @@ export default function GroupRooms({
 
     void (async () => {
       try {
-        const status = await window.hermesAPI.startDashboard(profile);
+        await window.hermesAPI.startDashboard(profile);
         if (!active) return;
-        const profiles = status.running ? await client.connect() : null;
+        const profiles = await client.connect();
         if (active)
           setConnection(
             profiles
