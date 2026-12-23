@@ -347,11 +347,24 @@ async function waitForDashboardReady(
 }
 
 function dashboardStatusRequiresOAuth(status: unknown): boolean {
-  return (
-    typeof status === "object" &&
-    status !== null &&
-    (status as { auth_required?: unknown }).auth_required === true
-  );
+  if (typeof status !== "object" || status === null) return false;
+  const info = status as {
+    auth_required?: unknown;
+    auth_providers?: unknown;
+  };
+  if (info.auth_required !== true) return false;
+  // `auth_required` on its own does not mean an interactive browser OAuth flow
+  // is required: a token/basic provider is satisfied by the configured API
+  // token — the same token the REST chat transport already uses. Only treat the
+  // dashboard as OAuth-gated when no token-based provider is offered, so a
+  // normal token deployment still gets the dashboard WebSocket transport (and
+  // the features that depend on it, such as group chats).
+  const providers = Array.isArray(info.auth_providers)
+    ? info.auth_providers
+    : [];
+  const tokenAuthAvailable =
+    providers.includes("session-token") || providers.includes("basic");
+  return !tokenAuthAvailable;
 }
 
 async function getRemoteDashboardStatusForConfig(
