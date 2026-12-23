@@ -25,7 +25,7 @@ export default function GroupRooms({
 
   useEffect(() => {
     let active = true;
-    const client = new RoomsClient(() => {
+    const client = new RoomsClient(profile, () => {
       if (active) setConnection({ state: "disconnected" });
     });
 
@@ -33,10 +33,7 @@ export default function GroupRooms({
       try {
         const status = await window.hermesAPI.startDashboard(profile);
         if (!active) return;
-        const profiles =
-          status.running && status.connection?.wsUrl
-            ? await client.connect(status.connection.wsUrl)
-            : null;
+        const profiles = status.running ? await client.connect() : null;
         if (active)
           setConnection(
             profiles

@@ -267,6 +267,93 @@ function requestJson(
   });
 }
 
+function postJson(
+  url: string,
+  token: string,
+  body: unknown,
+  timeoutMs = 20_000,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const client = parsed.protocol === "https:" ? https : http;
+    const payload = Buffer.from(JSON.stringify(body ?? {}), "utf8");
+    const req = client.request(
+      parsed,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(payload.length),
+          // The companion loopback shim accepts either header; send both so the
+          // same call works through the shim (Bearer) and direct (session token).
+          "X-Hermes-Session-Token": token,
+          Authorization: "Bearer " + token,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("error", reject);
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          if ((res.statusCode ?? 500) >= 400) {
+            reject(
+              new Error(`${res.statusCode}: ${text || res.statusMessage}`),
+            );
+            return;
+          }
+          try {
+            resolve(text ? JSON.parse(text) : null);
+          } catch {
+            reject(
+              new Error(`Invalid JSON from ${url} (status ${res.statusCode})`),
+            );
+          }
+        });
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Timed out calling ${url} after ${timeoutMs}ms`));
+    });
+    req.write(payload);
+    req.end();
+  });
+}
+
+// Group chats transport. The dashboard WebSocket cannot traverse the companion
+// loopback shim (it is REST-only and authenticates by header), so group RPCs
+// ride a plain POST to the dashboard's /api/groups/rpc adapter, which relays the
+// call to /api/ws server-side. Reuses the same connection resolution as
+// startDashboard, so it works in local, remote and SSH modes. Returns the
+// adapter's JSON envelope ({ result } or { error }).
+export async function groupsRpc(
+  profile: string | undefined,
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<unknown> {
+  const status = await startDashboard(profile);
+  if (!status.running || !status.connection?.wsUrl) {
+    return { error: { code: 503, message: "dashboard_unavailable" } };
+  }
+  const ws = new URL(status.connection.wsUrl);
+  const token = ws.searchParams.get("token") ?? "";
+  const restBase = `${ws.protocol === "wss:" ? "https:" : "http:"}//${ws.host}`;
+  try {
+    return await postJson(`${restBase}/api/groups/rpc`, token, {
+      method,
+      params: params ?? {},
+    });
+  } catch (err) {
+    return {
+      error: {
+        code: 502,
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  }
+}
+
 export function probeDashboardWebSocket(
   connection: DashboardConnection,
   timeoutMs = 2_000,

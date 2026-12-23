@@ -907,6 +907,12 @@ const hermesAPI = {
     ipcRenderer.invoke("dashboard-status", profile),
   startDashboard: (profile?: string): Promise<DashboardStatus> =>
     ipcRenderer.invoke("start-dashboard", profile),
+  groupsRpc: (
+    profile: string | undefined,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<unknown> =>
+    ipcRenderer.invoke("groups-rpc", profile, method, params),
   stopDashboard: (profile?: string): Promise<boolean> =>
     ipcRenderer.invoke("stop-dashboard", profile),
 

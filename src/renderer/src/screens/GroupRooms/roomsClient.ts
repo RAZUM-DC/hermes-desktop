@@ -1,5 +1,3 @@
-import { DashboardGatewayClient } from "../Chat/dashboardGatewayClient";
-
 export interface RoomMember {
   member_id: string;
   profile: string;
@@ -27,17 +25,45 @@ const REQUIRED_METHODS = [
   "groups.send",
 ];
 
-// @lat: [[sidebar-navigation#Group chats]]
-export class RoomsClient {
-  private readonly rpc: DashboardGatewayClient;
+interface RpcEnvelope<T> {
+  result?: T;
+  error?: unknown;
+}
 
-  constructor(onClose: () => void) {
-    this.rpc = new DashboardGatewayClient({ onClose });
+// @lat: [[sidebar-navigation#Group chats]]
+//
+// Group RPCs travel over a plain authenticated POST to the dashboard's
+// /api/groups/rpc adapter (main-process `groupsRpc` IPC), not a WebSocket: the
+// companion loopback shim that fronts remote/SSH connections is REST-only and
+// rejects the dashboard WebSocket, so a socket transport leaves remote desktops
+// with no group chats at all. The adapter relays each call to /api/ws server
+// side, where group dispatch already works end to end.
+export class RoomsClient {
+  constructor(
+    private readonly profile: string | undefined,
+    private readonly onClose: () => void,
+  ) {}
+
+  private async rpc<T>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T> {
+    const res = (await window.hermesAPI.groupsRpc(
+      this.profile,
+      method,
+      params,
+    )) as RpcEnvelope<T>;
+    if (res && typeof res === "object" && "error" in res && res.error) {
+      const err = res.error;
+      throw new Error(
+        typeof err === "object" ? JSON.stringify(err) : String(err),
+      );
+    }
+    return (res as { result: T }).result;
   }
 
-  async connect(url: string): Promise<string[] | null> {
-    await this.rpc.connect(url);
-    const result = await this.rpc.request<{
+  async connect(): Promise<string[] | null> {
+    const result = await this.rpc<{
       driver: boolean;
       methods: string[];
       seatable_profiles: string[];
@@ -52,14 +78,15 @@ export class RoomsClient {
   }
 
   close(): void {
-    this.rpc.close();
+    // REST transport holds no persistent connection; nothing to tear down.
+    void this.onClose;
   }
 
   async list(): Promise<GroupRoom[]> {
     const rooms = new Map<string, GroupRoom>();
     let offset = 0;
     for (;;) {
-      const page = await this.rpc.request<{
+      const page = await this.rpc<{
         rooms: GroupRoom[];
         next_offset?: number | null;
       }>("groups.list", { offset, limit: 50 });
@@ -75,17 +102,14 @@ export class RoomsClient {
     name: string,
     profiles: string[],
   ): Promise<GroupRoom> {
-    const { room } = await this.rpc.request<{ room: GroupRoom }>(
-      "groups.create",
-      {
-        room_id: roomId,
-        name,
-        members: profiles.map((profile, index) => {
-          const handle = `agent-${index + 1}`;
-          return { member_id: handle, profile, handle, display_name: profile };
-        }),
-      },
-    );
+    const { room } = await this.rpc<{ room: GroupRoom }>("groups.create", {
+      room_id: roomId,
+      name,
+      members: profiles.map((profile, index) => {
+        const handle = `agent-${index + 1}`;
+        return { member_id: handle, profile, handle, display_name: profile };
+      }),
+    });
     return room;
   }
 
@@ -93,7 +117,7 @@ export class RoomsClient {
     roomId: string,
     cursor: number,
   ): Promise<{ events: RoomEvent[]; cursor: number; has_more: boolean }> {
-    return this.rpc.request("groups.log", {
+    return this.rpc("groups.log", {
       room_id: roomId,
       since_seq: cursor,
       limit: 100,
@@ -101,14 +125,11 @@ export class RoomsClient {
   }
 
   async send(roomId: string, eventId: string, text: string): Promise<void> {
-    const result = await this.rpc.request<{ accepted: boolean }>(
-      "groups.send",
-      {
-        room_id: roomId,
-        event_id: eventId,
-        payload: { text, thread_id: eventId },
-      },
-    );
+    const result = await this.rpc<{ accepted: boolean }>("groups.send", {
+      room_id: roomId,
+      event_id: eventId,
+      payload: { text, thread_id: eventId },
+    });
     if (!result.accepted)
       throw new Error("The gateway did not accept the message.");
   }
