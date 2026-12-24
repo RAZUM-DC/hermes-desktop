@@ -1589,15 +1589,28 @@ function sendMessageViaApi(
 
   const chatUrl = `${getApiUrl(profile)}/v1/chat/completions`;
   const requester = chatUrl.startsWith("https") ? https.request : http.request;
+  // Холодный старт рантайма: если за 6с не пришли заголовки ответа, рантайм
+  // ещё поднимается — показываем статус вместо тишины. Вместе с таймаутом 240с
+  // (под серверный readiness) пользователь не получает ошибку, пока рантайм встаёт.
+  let warmTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    cb.onToolProgress?.("⏳ Запускаю ваш ассистент…");
+  }, 6000);
+  const clearWarm = () => {
+    if (warmTimer) {
+      clearTimeout(warmTimer);
+      warmTimer = null;
+    }
+  };
   const req = requester(
     chatUrl,
     {
       method: "POST",
       headers,
       signal: controller.signal,
-      timeout: 120000,
+      timeout: 240000,
     },
     (res) => {
+      clearWarm();
       const sid = res.headers["x-hermes-session-id"];
       if (sid && typeof sid === "string") {
         sessionId = sid;
@@ -1680,10 +1693,12 @@ function sendMessageViaApi(
   );
 
   req.on("error", (err) => {
+    clearWarm();
     if (err.name === "AbortError") return;
     finish(`API request failed: ${err.message}`);
   });
   req.on("timeout", () => {
+    clearWarm();
     finish(
       "API request timed out. Check the SSH tunnel and remote Hermes gateway.",
     );
@@ -1695,6 +1710,7 @@ function sendMessageViaApi(
 
   return {
     abort: () => {
+      clearWarm();
       controller.abort();
     },
   };
@@ -1910,7 +1926,7 @@ function sendMessageViaRuns(
         method: "GET",
         headers: getApiAuthHeaders(profile),
         signal: controller.signal,
-        timeout: 120000,
+        timeout: 240000,
       },
       (res) => {
         if (res.statusCode !== 200) {
@@ -1989,7 +2005,7 @@ function sendMessageViaRuns(
       method: "POST",
       headers,
       signal: controller.signal,
-      timeout: 30000,
+      timeout: 240000,
     },
     (res) => {
       let raw = "";
