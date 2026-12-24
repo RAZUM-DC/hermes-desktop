@@ -139,7 +139,6 @@ import {
 } from "../voice-sidecar";
 import {
   getDashboardStatus,
-  groupsRpc,
   startDashboard,
   stopDashboard,
 } from "../dashboard";
@@ -1987,15 +1986,6 @@ export function registerIpcHandlers(context: IpcContext): void {
   );
   ipcMain.handle("stop-dashboard", (_event, profile?: string) =>
     stopDashboard(profile),
-  );
-  ipcMain.handle(
-    "groups-rpc",
-    (
-      _event,
-      profile: string | undefined,
-      method: string,
-      params?: Record<string, unknown>,
-    ) => groupsRpc(profile, method, params),
   );
 
   // Platform toggles (config.yaml platforms section)

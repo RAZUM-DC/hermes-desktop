@@ -69,7 +69,7 @@ function profileKey(profile?: string): string {
 }
 
 function dashboardWsUrl(baseUrl: string, token: string): string {
-  const url = new URL("api/ws", `${baseUrl.replace(/\/+$/, "")}/`);
+  const url = new URL("/api/ws", baseUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", token);
   return url.toString();
@@ -82,10 +82,10 @@ function normalizeRemoteDashboardBaseUrl(value: string): string | null {
     const url = new URL(raw);
     url.hash = "";
     url.search = "";
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    url.pathname = url.pathname
-      .replace(/\/+$/, "")
-      .replace(/\/(?:v1|api)$/, "");
+    url.pathname = url.pathname.replace(/\/+$/, "");
+    if (url.pathname === "/v1" || url.pathname === "/api") {
+      url.pathname = "";
+    }
     return url.toString().replace(/\/+$/, "");
   } catch {
     return null;
@@ -267,97 +267,6 @@ function requestJson(
   });
 }
 
-function postJson(
-  url: string,
-  token: string,
-  body: unknown,
-  timeoutMs = 20_000,
-): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const client = parsed.protocol === "https:" ? https : http;
-    const payload = Buffer.from(JSON.stringify(body ?? {}), "utf8");
-    const req = client.request(
-      parsed,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": String(payload.length),
-          // The companion loopback shim accepts either header; send both so the
-          // same call works through the shim (Bearer) and direct (session token).
-          "X-Hermes-Session-Token": token,
-          Authorization: "Bearer " + token,
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("error", reject);
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8");
-          if ((res.statusCode ?? 500) >= 400) {
-            reject(
-              new Error(`${res.statusCode}: ${text || res.statusMessage}`),
-            );
-            return;
-          }
-          try {
-            resolve(text ? JSON.parse(text) : null);
-          } catch {
-            reject(
-              new Error(`Invalid JSON from ${url} (status ${res.statusCode})`),
-            );
-          }
-        });
-      },
-    );
-    req.on("error", reject);
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Timed out calling ${url} after ${timeoutMs}ms`));
-    });
-    req.write(payload);
-    req.end();
-  });
-}
-
-// Group chats transport. The dashboard WebSocket cannot traverse the companion
-// loopback shim (it is REST-only and authenticates by header), so group RPCs
-// ride a plain POST to the dashboard's /api/groups/rpc adapter, which relays the
-// call to /api/ws server-side. Reuses the same connection resolution as
-// startDashboard, so it works in local, remote and SSH modes. Returns the
-// adapter's JSON envelope ({ result } or { error }).
-export async function groupsRpc(
-  profile: string | undefined,
-  method: string,
-  params?: Record<string, unknown>,
-): Promise<unknown> {
-  // The REST group transport does not need the dashboard WebSocket, so a failed
-  // WS probe (status.running === false - e.g. the companion loopback shim blocks
-  // the upgrade) must NOT gate it. We only need the resolved endpoint + token,
-  // which startDashboard returns on the connection even when the probe failed.
-  const status = await startDashboard(profile);
-  if (!status.connection?.wsUrl) {
-    return { error: { code: 503, message: "dashboard_unavailable" } };
-  }
-  const ws = new URL(status.connection.wsUrl);
-  const token = ws.searchParams.get("token") ?? "";
-  const restBase = `${ws.protocol === "wss:" ? "https:" : "http:"}//${ws.host}`;
-  try {
-    return await postJson(`${restBase}/api/groups/rpc`, token, {
-      method,
-      params: params ?? {},
-    });
-  } catch (err) {
-    return {
-      error: {
-        code: 502,
-        message: err instanceof Error ? err.message : String(err),
-      },
-    };
-  }
-}
-
 export function probeDashboardWebSocket(
   connection: DashboardConnection,
   timeoutMs = 2_000,
@@ -438,24 +347,11 @@ async function waitForDashboardReady(
 }
 
 function dashboardStatusRequiresOAuth(status: unknown): boolean {
-  if (typeof status !== "object" || status === null) return false;
-  const info = status as {
-    auth_required?: unknown;
-    auth_providers?: unknown;
-  };
-  if (info.auth_required !== true) return false;
-  // `auth_required` on its own does not mean an interactive browser OAuth flow
-  // is required: a token/basic provider is satisfied by the configured API
-  // token — the same token the REST chat transport already uses. Only treat the
-  // dashboard as OAuth-gated when no token-based provider is offered, so a
-  // normal token deployment still gets the dashboard WebSocket transport (and
-  // the features that depend on it, such as group chats).
-  const providers = Array.isArray(info.auth_providers)
-    ? info.auth_providers
-    : [];
-  const tokenAuthAvailable =
-    providers.includes("session-token") || providers.includes("basic");
-  return !tokenAuthAvailable;
+  return (
+    typeof status === "object" &&
+    status !== null &&
+    (status as { auth_required?: unknown }).auth_required === true
+  );
 }
 
 async function getRemoteDashboardStatusForConfig(

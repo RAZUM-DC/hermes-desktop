@@ -82,17 +82,6 @@ describe("remoteDashboardConnectionFromConfig", () => {
     ).toBeNull();
   });
 
-  it("keeps the corporate routing prefix when building the WebSocket URL", () => {
-    expect(
-      remoteDashboardConnectionFromConfig(
-        remoteConnection({ remoteUrl: "https://agent.razum.tools/agent/v1/" }),
-      ),
-    ).toMatchObject({
-      baseUrl: "https://agent.razum.tools/agent",
-      wsUrl: "wss://agent.razum.tools/agent/api/ws?token=dashboard-token",
-    });
-  });
-
   it("ignores non-remote modes", () => {
     expect(
       remoteDashboardConnectionFromConfig(

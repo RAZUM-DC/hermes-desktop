@@ -587,11 +587,6 @@ interface HermesAPI {
   gatewayStatus: () => Promise<boolean>;
   dashboardStatus: (profile?: string) => Promise<DashboardStatus>;
   startDashboard: (profile?: string) => Promise<DashboardStatus>;
-  groupsRpc: (
-    profile: string | undefined,
-    method: string,
-    params?: Record<string, unknown>,
-  ) => Promise<unknown>;
   stopDashboard: (profile?: string) => Promise<boolean>;
 
   // Platform toggles
